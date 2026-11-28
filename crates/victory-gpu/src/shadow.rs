@@ -181,6 +181,9 @@ fn default_card_limits_mb(local_vram_budget: Option<u64>) -> (u64, u64) {
         return (16, 512);
     };
     let budget_mb = budget_bytes >> 20;
+    if small_card(local_vram_budget) {
+        return (16, SMALL_CARD_MAX_MB);
+    }
     const TWELVE_GIB_MB: u64 = 12 * 1024;
     const TWENTY_GIB_MB: u64 = 20 * 1024;
     if budget_mb <= TWELVE_GIB_MB {
@@ -190,6 +193,21 @@ fn default_card_limits_mb(local_vram_budget: Option<u64>) -> (u64, u64) {
     } else {
         (1, (budget_mb / 4).min(8192))
     }
+}
+
+/// Cards with at most 8 GiB of local budget (6 and 8 GB cards): every title
+/// buffer of 64 KiB or more gets a copy in video memory, up to
+/// [`SMALL_CARD_MAX_MB`]. With the 16 MiB minimum nearly all of them stayed in
+/// system memory and shaders reached them over the bus. Measured 2026-11-28
+/// (RTX 4050 Laptop 6 GB, budget 5600 MB, opening scene, scripted turn,
+/// release): defaults 4.6 and 5.1 fps, GPU 160 and 136 ms a frame; 64 KiB
+/// minimum with 512 / 768 / 1024 / 1536 MiB: 5.2 / 6.2 / 5.6 / 6.5 fps, GPU
+/// 120 / 91 / 120 / 89 ms.
+const SMALL_CARD_MAX_MB: u64 = 1536;
+const SMALL_CARD_MIN_KB: u64 = 64;
+
+fn small_card(local_vram_budget: Option<u64>) -> bool {
+    local_vram_budget.is_some_and(|b| b >> 20 <= 8 * 1024)
 }
 
 /// Resolve `(min_bytes, max_bytes)` from the adapter's local VRAM budget and
@@ -233,6 +251,8 @@ fn card_limits() -> (u64, u64) {
             && kib > 0
         {
             min_bytes = kib << 10;
+        } else if small_card(vram_budget) && env_mb("VICTORY_CARD_BUFFERS_MIN_MB").is_none() {
+            min_bytes = SMALL_CARD_MIN_KB << 10;
         }
         if card_all() {
             min_bytes = 0;
@@ -5775,7 +5795,7 @@ pub(crate) fn exact_line(frames: f64) {
 #[cfg(test)]
 mod window_tests {
     use super::{
-        WINDOW, cover, default_card_limits_mb, grid, holder, longest_tail, resolve_card_limits,
+        WINDOW, cover, default_card_limits_mb, grid, holder, longest_tail, resolve_card_limits, small_card,
         tail_of, window_of, window_victims,
     };
 
@@ -5806,7 +5826,11 @@ mod window_tests {
 
         // Unknown (WARP / query failure) and <= 12 GiB keep the 12 GB baseline.
         assert_eq!(default_card_limits_mb(None), (16, 512));
-        assert_eq!(default_card_limits_mb(Some(8 * GIB)), (16, 512));
+        // <= 8 GiB (6 and 8 GB cards): more of the title's buffers on the card.
+        assert!(small_card(Some(5600 * MIB)) && small_card(Some(8 * GIB)));
+        assert!(!small_card(None) && !small_card(Some(9 * GIB)));
+        assert_eq!(default_card_limits_mb(Some(5600 * MIB)), (16, 1536));
+        assert_eq!(default_card_limits_mb(Some(8 * GIB)), (16, 1536));
         assert_eq!(default_card_limits_mb(Some(11 * GIB)), (16, 512));
         assert_eq!(default_card_limits_mb(Some(12 * GIB)), (16, 512));
 

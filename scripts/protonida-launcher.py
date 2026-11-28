@@ -93,8 +93,10 @@ def default_config() -> dict:
         "guard_hot": "1000",
         "texture_budget_mb": "512",
         "card_room_for_targets_mb": "1536",
-        "card_buffers_min_kb": "64",
-        "card_buffers_mb": "256",
+        # Empty: the layer's default, which on 6-8 GB cards puts every title
+        # buffer of 64 KiB or more in video memory, up to 1536 MiB.
+        "card_buffers_min_kb": "",
+        "card_buffers_mb": "",
         "inplace_mb": "4096",
         "pipeline_workers": "4",
         "pipeline_wait_ms": "0",
@@ -112,6 +114,11 @@ def load_config() -> dict:
             saved = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
             if isinstance(saved, dict):
                 cfg.update(saved)
+                # The old defaults (64 KiB / 256 MiB) kept most title buffers out of
+                # video memory: a saved config that still has them takes the new ones.
+                if cfg.get("card_buffers_mb") == "256" and cfg.get("card_buffers_min_kb") in ("64", ""):
+                    cfg["card_buffers_mb"] = ""
+                    cfg["card_buffers_min_kb"] = ""
         except Exception:
             pass
     return cfg
@@ -306,8 +313,8 @@ class ProtonidaWindow(Gtk.ApplicationWindow):
             ("port_descriptors_check", "PORT_DESCRIPTORS_CHECK", "2"),
             ("texture_budget_mb", "TEXTURE_BUDGET_MB", "768"),
             ("card_room_for_targets_mb", "CARD_ROOM_TARGETS_MB", "2304"),
-            ("card_buffers_min_kb", "CARD_BUFFERS_MIN_KB", "64"),
-            ("card_buffers_mb", "CARD_BUFFERS_MB", "1024"),
+            ("card_buffers_min_kb", "CARD_BUFFERS_MIN_KB (empty = default)", ""),
+            ("card_buffers_mb", "CARD_BUFFERS_MB (empty = default)", ""),
             ("inplace_mb", "VICTORY_INPLACE_MB", "4096"),
             ("pipeline_workers", "PIPELINE_WORKERS", "2"),
             ("pipeline_wait_ms", "PIPELINE_WAIT_MS", "0"),
@@ -586,8 +593,10 @@ class ProtonidaWindow(Gtk.ApplicationWindow):
         env["VICTORY_TEXTURE_BUDGET_MB"] = self.cfg["texture_budget_mb"]
         env.setdefault("VICTORY_TEXTURE_STAGE_MB", "64")
         env["VICTORY_CARD_ROOM_FOR_TARGETS_MB"] = self.cfg["card_room_for_targets_mb"]
-        env["VICTORY_CARD_BUFFERS_MIN_KB"] = self.cfg["card_buffers_min_kb"]
-        env["VICTORY_CARD_BUFFERS_MB"] = self.cfg["card_buffers_mb"]
+        for key, var in (("card_buffers_min_kb", "VICTORY_CARD_BUFFERS_MIN_KB"), ("card_buffers_mb", "VICTORY_CARD_BUFFERS_MB")):
+            value = str(self.cfg.get(key, "")).strip()
+            if value:
+                env[var] = value
         env["VICTORY_LEVELS_ON_DEMAND"] = "0"
         env["VICTORY_PIPELINE_WORKERS"] = self.cfg["pipeline_workers"]
         env["VICTORY_PIPELINE_WAIT_MS"] = self.cfg["pipeline_wait_ms"]
