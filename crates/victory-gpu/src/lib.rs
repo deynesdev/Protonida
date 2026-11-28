@@ -16,6 +16,8 @@
 //! `present` (swap chain).
 
 #[cfg(windows)]
+#[cfg(test)]
+mod test_gpu;
 mod ambient;
 #[cfg(windows)]
 mod lightprobe;

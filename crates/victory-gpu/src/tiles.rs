@@ -795,6 +795,10 @@ void look() {
         /// `VICTORY_TILES_TEST_CARD=1`; `None` without one, without tiled
         /// resources of tier 2, or on the card without the debug layer.
         fn new() -> Option<Rig> {
+            Self::try_new().or_else(|| crate::test_gpu::missing("D3D12 device"))
+        }
+
+        fn try_new() -> Option<Rig> {
             // SAFETY: plain object creation on a device of our own.
             unsafe {
                 let card = std::env::var_os("VICTORY_TILES_TEST_CARD").is_some_and(|v| v == "1");

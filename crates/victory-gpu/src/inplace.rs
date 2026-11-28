@@ -1420,7 +1420,12 @@ pub(crate) mod tests {
         }
     }
 
+    /// [`try_warp`], or what [`crate::test_gpu::missing`] says.
     pub(crate) fn warp() -> Option<ID3D12Device> {
+        try_warp().or_else(|| crate::test_gpu::missing("WARP device"))
+    }
+
+    fn try_warp() -> Option<ID3D12Device> {
         use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
         use windows::Win32::Graphics::Dxgi::*;
         // SAFETY: plain DXGI queries and device creation on the software

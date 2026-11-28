@@ -405,6 +405,10 @@ mod tests {
     impl Rig {
         /// The software adapter only (never the card).
         fn new() -> Option<Rig> {
+            Self::try_new().or_else(|| crate::test_gpu::missing("WARP device"))
+        }
+
+        fn try_new() -> Option<Rig> {
             // SAFETY: plain object creation on a device of our own.
             unsafe {
                 let adapter = crate::host::warp_adapter().ok()?;

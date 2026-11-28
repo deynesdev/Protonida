@@ -679,7 +679,12 @@ void main() {
         }
 
         /// On the software adapter, or the first one (for measurements).
+        /// [`Self::try_on`], or what [`crate::test_gpu::missing`] says when there is no such adapter.
         fn on(software: bool) -> Option<Self> {
+            Self::try_on(software).or_else(|| crate::test_gpu::missing(if software { "software (WARP) adapter" } else { "hardware adapter" }))
+        }
+
+        fn try_on(software: bool) -> Option<Self> {
             let turn = warp_turn();
             // SAFETY: plain DXGI query and D3D12 test harness setup.
             unsafe {
@@ -3565,6 +3570,10 @@ void work() {
         /// The default adapter, as the layer takes it; `None` without one
         /// or on a software adapter.
         fn new() -> Option<Self> {
+            Self::try_new().or_else(|| crate::test_gpu::missing("D3D12 device"))
+        }
+
+        fn try_new() -> Option<Self> {
             let vs = compile(DRAW, s!("corner"), s!("vs_5_1")).ok()?;
             let ps = [
                 compile(DRAW, s!("first"), s!("ps_5_1")).ok()?,
