@@ -37,8 +37,8 @@ Everything below was measured on one machine: Fedora 44 (Linux 7.2.15, `/dev/nts
 - **Second launches start much faster**: compiled GPU pipelines are now kept between launches.
 
 **Performance**
-- **4.5–5.2 FPS** in the cell, about 200 ms per frame, with or without DLSS.
-- The GPU is the bottleneck (about 150 ms of each frame). Much of that time is shaders reading game data kept in system RAM instead of video memory; that is being worked on.
+- **5.6–6.5 FPS** in the cell (4.6–5.1 before 2026-11-28), with or without DLSS.
+- The GPU is the bottleneck. Most of its time was shaders reading game buffers kept in system RAM; on 6–8 GB cards, buffers of 64 KB and up now go to video memory (up to 1.5 GB), which cut GPU time per frame from about 150 ms to 90–110 ms. More of the GPU time is still to be found.
 
 **Known problems**
 - Very slow (see above). Not playable yet.
