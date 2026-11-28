@@ -843,16 +843,25 @@ pub fn pending_with(
     type Data = Mutex<(Option<Box<dyn FnOnce() -> Result<Vec<u8>, HRESULT> + Send>>, Vec<u8>)>;
     extern "system" fn provider(op: u32, data: *const ProviderData) -> HRESULT {
         // SAFETY: the runtime passes valid provider data; the context is the
-        // boxed state until cleanup frees it.
+        // runtime's reference to the shared state until cleanup drops it.
         let data = unsafe { &*data };
-        let state = data.context.cast::<Data>();
+        let state = data.context.cast::<Data>().cast_const();
         match op {
-            // SAFETY: boxed in `pending_with`; nothing runs after cleanup.
-            OP_CLEANUP => drop(unsafe { Box::from_raw(state) }),
+            // SAFETY: made by `Arc::into_raw` in `pending_with`; the worker holds its own
+            // reference, so a cancel's cleanup while it still runs frees nothing it uses.
+            OP_CLEANUP => drop(unsafe { Arc::from_raw(state) }),
             OP_BEGIN => {
-                // SAFETY: as above; cleanup waits for completion.
-                let work = unsafe { &*state }.lock().unwrap_or_else(|e| e.into_inner()).0.take();
-                let (block, state) = (data.block as usize, state as usize);
+                // SAFETY: as above; the runtime's reference lives until cleanup.
+                let mine = unsafe {
+                    Arc::increment_strong_count(state);
+                    Arc::from_raw(state)
+                };
+                let work = mine.lock().unwrap_or_else(|e| e.into_inner()).0.take();
+                // The call this begin is for: the worker ends that one, never whatever
+                // call holds the block by then (a cancel ends it early, and the title
+                // may begin another on the same block).
+                let Some(this_call) = call(data.block) else { return S_OK };
+                let block = data.block as usize;
                 std::thread::spawn(move || {
                     let result = work.map_or(Err(E_ABORT), |work| work());
                     let (hr, len) = match &result {
@@ -860,11 +869,9 @@ pub fn pending_with(
                         Err(hr) => (*hr, 0),
                     };
                     if let Ok(bytes) = result {
-                        // SAFETY: the call is pending, so its state lives.
-                        let state = unsafe { &*(state as *const Data) };
-                        state.lock().unwrap_or_else(|e| e.into_inner()).1 = bytes;
+                        mine.lock().unwrap_or_else(|e| e.into_inner()).1 = bytes;
                     }
-                    XAsyncComplete(block as *mut AsyncBlock, hr, len);
+                    complete_call(&this_call, block as *mut AsyncBlock, hr, len);
                 });
             }
             // SAFETY: as above; the runtime checked the buffer's size.
@@ -878,12 +885,12 @@ pub fn pending_with(
         }
         S_OK
     }
-    let state: Box<Data> = Box::new(Mutex::new((Some(Box::new(work)), Vec::new())));
-    let context = Box::into_raw(state);
-    let hr = XAsyncBegin(block, context.cast(), identity, std::ptr::null(), Some(provider));
+    let state: Arc<Data> = Arc::new(Mutex::new((Some(Box::new(work)), Vec::new())));
+    let context = Arc::into_raw(state);
+    let hr = XAsyncBegin(block, context.cast_mut().cast(), identity, std::ptr::null(), Some(provider));
     if hr < 0 {
         // SAFETY: refused before the call existed; still ours.
-        drop(unsafe { Box::from_raw(context) });
+        drop(unsafe { Arc::from_raw(context) });
     }
     hr
 }
@@ -1423,6 +1430,47 @@ mod tests {
         );
         assert_eq!((value, used), (0x1234, 8));
         assert!(call(&raw mut block).is_none(), "the call ends with its result");
+        XTaskQueueCloseHandle(q);
+    }
+
+    /// A `pending_with` call canceled while its work still runs: when the work ends later, it
+    /// touches neither the freed state nor the next call begun on the same block (it used to
+    /// complete that one, by block address, with the canceled call's result).
+    #[test]
+    fn a_canceled_pending_call_leaves_the_next_call_on_its_block_alone() {
+        let mut q = std::ptr::null();
+        assert_eq!(XTaskQueueCreate(0, 0, &mut q), S_OK);
+        let mut block = Box::new(AsyncBlock {
+            queue: q,
+            context: std::ptr::null_mut(),
+            callback: None,
+            internal: [0; 4],
+        });
+        let b: *mut AsyncBlock = &mut *block;
+        let identity = 0x79 as *const c_void;
+        let (go_first, first) = std::sync::mpsc::channel::<()>();
+        let (go_second, second) = std::sync::mpsc::channel::<()>();
+        let work = |rx: std::sync::mpsc::Receiver<()>| {
+            move || {
+                let _ = rx.recv();
+                Ok(vec![1, 2, 3])
+            }
+        };
+        assert_eq!(pending_with(b, identity, work(first)), S_OK);
+        XAsyncCancel(b);
+        assert_eq!(XAsyncGetStatus(b, false), E_ABORT);
+        // The title begins its next call on the same (zeroed) block.
+        block.internal = [0; 4];
+        assert_eq!(pending_with(b, identity, work(second)), S_OK);
+        go_first.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(XAsyncGetStatus(b, false), E_PENDING, "the canceled call's work ended the next call");
+        go_second.send(()).unwrap();
+        assert_eq!(XAsyncGetStatus(b, true), S_OK);
+        let mut out = [0u8; 3];
+        let mut used = 0;
+        assert_eq!(XAsyncGetResult(b, identity, 3, out.as_mut_ptr().cast(), &mut used), S_OK);
+        assert_eq!((out, used), ([1, 2, 3], 3));
         XTaskQueueCloseHandle(q);
     }
 
