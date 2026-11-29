@@ -254,7 +254,31 @@ pub fn fingerprint() -> String {
     if let Some(host) = crate::host::host() {
         h.update(&host.driver().to_le_bytes());
     }
+    // Only when there is one, so fingerprints without it keep theirs.
+    let build = host_driver_build();
+    if !build.is_empty() {
+        h.update(&build);
+    }
     h.finalize().to_hex()[..16].to_owned()
+}
+
+/// The host driver's own build. DXGI does not tell it under vkd3d-proton:
+/// the interface version it answers is vkd3d's, the same on NVIDIA 580 and
+/// 620, so pipelines warmed on one driver were taken as warm on the other.
+/// NVIDIA's kernel module version line, read through Wine's `Z:` drive;
+/// empty where there is none (other vendors, Windows).
+fn host_driver_build() -> Vec<u8> {
+    ["Z:\\proc\\driver\\nvidia\\version", "/proc/driver/nvidia/version"]
+        .iter()
+        .find_map(|path| std::fs::read(path).ok())
+        .map(|bytes| first_line(&bytes).to_vec())
+        .unwrap_or_default()
+}
+
+/// The first line of `bytes`, without its end.
+fn first_line(bytes: &[u8]) -> &[u8] {
+    let line = bytes.split(|&b| b == b'\n').next().unwrap_or_default();
+    line.strip_suffix(b"\r").unwrap_or(line)
 }
 
 /// The translations of earlier runs are in `dir` (the pipeline library is
@@ -466,6 +490,25 @@ impl GraphicsState {
 
 #[cfg(test)]
 mod tests {
+    /// On an NVIDIA host under Wine the line is read; elsewhere it is empty.
+    #[test]
+    fn driver_build_is_read_where_there_is_one() {
+        let build = super::host_driver_build();
+        eprintln!("host driver build: {:?}", String::from_utf8_lossy(&build));
+        if std::path::Path::new("Z:\\proc\\driver\\nvidia\\version").exists() {
+            assert!(build.starts_with(b"NVRM version"));
+        }
+    }
+
+    #[test]
+    fn driver_build_is_the_first_line() {
+        let v = b"NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  580.196.07  Release Build\nGCC version: 16\n";
+        assert_eq!(super::first_line(v), &v[..v.iter().position(|&b| b == b'\n').unwrap()]);
+        assert_eq!(super::first_line(b"a\r\nb"), b"a");
+        assert_eq!(super::first_line(b""), b"");
+        assert_ne!(super::first_line(b"NVRM version: x 580.196.07"), super::first_line(b"NVRM version: x 620.73.04"));
+    }
+
     use super::*;
 
     #[test]
