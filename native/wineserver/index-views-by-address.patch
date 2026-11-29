@@ -1,0 +1,190 @@
+Wine wineserver: index each process's memory views by address.
+
+Stock Wine keeps a process's mapped views in a list and scans it on every
+map, unmap and lookup. VIctory maps the title's 64 KiB physical pages one view
+each (XMemMapPhysicalPages, CopyPageMappingsBatchX): ~29,000 views in game, so
+each call costs ~1 ms of the single-threaded wineserver and the game waits on it
+(prep ~950 ms/frame, wineserver 0.85 core). With the views in a red-black tree
+keyed by base address: prep 74 ms/frame, wineserver 0.05 core (RTX 4050 Laptop,
+Wine 11.21, 2026-11-29).
+
+Applies to Wine 11.21 with or without wine-staging. A patch to Wine, under Wine's
+license (LGPL 2.1 or later). Built by scripts/build-wineserver.sh.
+
+diff -ru a/server/file.h b/server/file.h
+--- a/server/file.h	2026-11-29 13:07:16.254514900 +0100
++++ b/server/file.h	2026-11-29 13:07:16.273926300 +0100
+@@ -176,6 +176,7 @@
+ extern struct file *get_view_file( const struct memory_view *view, unsigned int access, unsigned int sharing );
+ extern const struct pe_image_info *get_view_image_info( const struct memory_view *view, client_ptr_t *base );
+ extern int get_view_nt_name( const struct memory_view *view, struct unicode_str *name );
++extern void init_mapped_views( struct process *process );
+ extern void free_mapped_views( struct process *process );
+ extern size_t get_page_size(void);
+ extern struct mapping *create_fd_mapping( struct object *root, struct unicode_str name, struct fd *fd,
+diff -ru a/server/mapping.c b/server/mapping.c
+--- a/server/mapping.c	2026-11-29 13:07:16.248238200 +0100
++++ b/server/mapping.c	2026-11-29 13:07:16.256287400 +0100
+@@ -95,6 +95,7 @@
+ struct memory_view
+ {
+     struct list     entry;           /* entry in per-process view list */
++    struct rb_entry by_base;         /* entry in per-process address index */
+     struct fd      *fd;              /* fd for mapped file */
+     struct ranges  *committed;       /* list of committed ranges in this mapping */
+     struct shared_map *shared;       /* temp file for shared PE mapping */
+@@ -356,14 +357,45 @@
+     return fd;
+ }
+ 
++static int compare_view_base( const void *key, const struct rb_entry *entry )
++{
++    client_ptr_t base = *(const client_ptr_t *)key;
++    const struct memory_view *view = RB_ENTRY_VALUE( entry, struct memory_view, by_base );
++
++    return (base > view->base) - (base < view->base);
++}
++
++void init_mapped_views( struct process *process )
++{
++    list_init( &process->views );
++    rb_init( &process->views_by_base, compare_view_base );
++}
++
++/* The view with the greatest base at or below addr, if any. */
++static struct memory_view *view_at_or_before( struct process *process, client_ptr_t addr )
++{
++    struct rb_entry *entry = process->views_by_base.root;
++    struct memory_view *result = NULL;
++
++    while (entry)
++    {
++        struct memory_view *view = RB_ENTRY_VALUE( entry, struct memory_view, by_base );
++        if (addr < view->base) entry = entry->left;
++        else
++        {
++            result = view;
++            entry = entry->right;
++        }
++    }
++    return result;
++}
++
+ /* find a memory view from its base address */
+ struct memory_view *find_mapped_view( struct process *process, client_ptr_t base )
+ {
+-    struct memory_view *view;
+-
+-    LIST_FOR_EACH_ENTRY( view, &process->views, struct memory_view, entry )
+-        if (view->base == base) return view;
++    struct rb_entry *entry = rb_get( &process->views_by_base, &base );
+ 
++    if (entry) return RB_ENTRY_VALUE( entry, struct memory_view, by_base );
+     set_error( STATUS_NOT_MAPPED_VIEW );
+     return NULL;
+ }
+@@ -371,11 +403,9 @@
+ /* find a memory view from any address inside it */
+ static struct memory_view *find_mapped_addr( struct process *process, client_ptr_t addr )
+ {
+-    struct memory_view *view;
+-
+-    LIST_FOR_EACH_ENTRY( view, &process->views, struct memory_view, entry )
+-        if (addr >= view->base && addr < view->base + view->size) return view;
++    struct memory_view *view = view_at_or_before( process, addr );
+ 
++    if (view && addr - view->base < view->size) return view;
+     set_error( STATUS_NOT_MAPPED_VIEW );
+     return NULL;
+ }
+@@ -389,14 +419,10 @@
+     if (addr & (process->page_size - 1)) return 0;
+     if (addr + size < addr) return 0;  /* overflow */
+ 
+-    /* check for overlapping view */
+-    LIST_FOR_EACH_ENTRY( view, &process->views, struct memory_view, entry )
+-    {
+-        if (view->base + view->size <= addr) continue;
+-        if (view->base >= addr + size) continue;
+-        return 0;
+-    }
+-    return 1;
++    /* Existing views never overlap, so only the last view starting
++     * before the new range ends can overlap it. */
++    view = view_at_or_before( process, addr + size - 1 );
++    return !view || view->base + view->size <= addr;
+ }
+ 
+ /* get the main exe memory view */
+@@ -419,6 +445,8 @@
+     struct process *process = thread->process;
+     struct unicode_str name;
+ 
++    rb_put( &process->views_by_base, &view->base, &view->by_base );
++
+     if (view->flags & SEC_IMAGE)
+     {
+         if (is_process_init_done( process ))
+@@ -441,11 +469,12 @@
+     return 0;
+ }
+ 
+-static void free_memory_view( struct memory_view *view )
++static void free_memory_view( struct process *process, struct memory_view *view )
+ {
+     if (view->fd) release_object( view->fd );
+     if (view->committed) release_object( view->committed );
+     if (view->shared) release_object( view->shared );
++    rb_remove( &process->views_by_base, &view->by_base );
+     list_remove( &view->entry );
+     free( view );
+ }
+@@ -456,7 +485,7 @@
+     struct list *ptr;
+ 
+     while ((ptr = list_head( &process->views )))
+-        free_memory_view( LIST_ENTRY( ptr, struct memory_view, entry ));
++        free_memory_view( process, LIST_ENTRY( ptr, struct memory_view, entry ));
+ }
+ 
+ /* find the shared PE mapping for a given mapping */
+@@ -1738,7 +1767,7 @@
+ 
+     if (!view) return;
+     generate_dll_event( current, DbgUnloadDllStateChange, view );
+-    free_memory_view( view );
++    free_memory_view( current->process, view );
+ }
+ 
+ /* get information about a mapped image view */
+diff -ru a/server/process.c b/server/process.c
+--- a/server/process.c	2026-11-29 13:07:16.250817800 +0100
++++ b/server/process.c	2026-11-29 13:07:16.257213300 +0100
+@@ -647,7 +647,7 @@
+     list_init( &process->locks );
+     list_init( &process->asyncs );
+     list_init( &process->classes );
+-    list_init( &process->views );
++    init_mapped_views( process );
+ 
+     process->end_time = 0;
+ 
+diff -ru a/server/process.h b/server/process.h
+--- a/server/process.h	2026-11-29 13:07:16.252550100 +0100
++++ b/server/process.h	2026-11-29 13:07:16.257470300 +0100
+@@ -22,6 +22,7 @@
+ #define __WINE_SERVER_PROCESS_H
+ 
+ #include "object.h"
++#include "wine/rbtree.h"
+ 
+ struct atom_table;
+ struct handle_table;
+@@ -80,6 +81,7 @@
+     obj_handle_t         desktop;         /* handle to desktop to use for new threads */
+     struct token        *token;           /* security token associated with this process */
+     struct list          views;           /* list of memory views */
++    struct rb_tree       views_by_base;   /* memory views indexed by base address */
+     client_ptr_t         peb;             /* PEB address in client address space */
+     struct dir_cache    *dir_cache;       /* map of client-side directory cache */
+     unsigned int         trace_data;      /* opaque data used by the process tracing mechanism */

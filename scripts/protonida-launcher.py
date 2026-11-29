@@ -7,7 +7,9 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import threading
+import time
 from pathlib import Path
 
 import gi
@@ -547,11 +549,15 @@ class ProtonidaWindow(Gtk.ApplicationWindow):
         if wineserver and Path(wineserver).exists():
             env["WINESERVER"] = wineserver
             try:
-                chk = subprocess.run(["pgrep", "-f", wineserver], stdout=subprocess.DEVNULL)
-                if chk.returncode != 0:
-                    subprocess.Popen([wineserver, "-p"], env=env)
+                ensure_wineserver(wineserver, env)
             except Exception:
                 pass
+        else:
+            print(
+                "Launcher: no custom wineserver (scripts/build-wineserver.sh): stock Wine's server "
+                "makes the game about 10x slower",
+                file=sys.stderr,
+            )
 
         game_dir = str(Path(game_exe).parent)
         env["VICTORY_GAME_DIR"] = linux_to_wine_path(game_dir)
@@ -828,6 +834,43 @@ class ProtonidaWindow(Gtk.ApplicationWindow):
         self.stop_btn.set_sensitive(False)
         self.status_label.set_text(f"Exited with code {code}.")
         return False
+
+
+def running_wineservers() -> set[str]:
+    """The executables of the wineservers running now."""
+    out = subprocess.run(["pgrep", "-x", "wineserver(64)?"], capture_output=True, text=True).stdout
+    exes = set()
+    for pid in out.split():
+        try:
+            exes.add(os.path.realpath(f"/proc/{pid}/exe"))
+        except OSError:
+            pass
+    return exes
+
+
+def ensure_wineserver(path: str, env: dict) -> None:
+    """Makes the custom wineserver the one that serves env's prefix.
+
+    Wine ignores WINESERVER= when it starts a server itself, so the custom one must be running
+    before the game starts. A stock server still up for the prefix (Wine keeps one for a few
+    seconds after any wine command) would be used instead: stock Wine scans every memory view on
+    each page mapping, ~1 ms a call at the title's 29,000 views, about 10x the frame time.
+    """
+    real = os.path.realpath(path)
+    running = running_wineservers()
+    if real in running:
+        return
+    if running:
+        # Stops the server of this prefix, whichever build it is; others are left alone.
+        subprocess.run([path, "-k"], env=env, timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.Popen(
+        [path, "-p"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
+    )
+    for _ in range(20):
+        if real in running_wineservers():
+            return
+        time.sleep(0.1)
+    print(f"Launcher: the custom wineserver {path} did not start", file=sys.stderr)
 
 
 def start_and_watch(cmd, env, on_line, on_exit) -> subprocess.Popen:

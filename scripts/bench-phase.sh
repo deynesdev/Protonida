@@ -112,6 +112,14 @@ NVSMI_PID=$!
 trap 'kill "$NVSMI_PID" 2>/dev/null || true' EXIT
 
 echo "=== Running profile=$PROFILE duration=${DURATION}s ==="
+# Wine ignores WINESERVER= when it starts a server itself: start the patched one first (README,
+# "Required: the patched wineserver"), else stock Wine's makes the game ~10x slower.
+if [[ -x $WINESERVER ]]; then
+    "$WINESERVER" -k 2>/dev/null || true; sleep 1
+    (setsid "$WINESERVER" -p >/dev/null 2>&1 &); sleep 1
+else
+    echo "warning: no patched wineserver at $WINESERVER (scripts/build-wineserver.sh): ~10x slower" >&2
+fi
 timeout "${DURATION}s" /usr/bin/wine "$VICTORY_EXE" run --console series-s --execute "$GAME_EXE" </dev/null > "$LOG_FILE" 2>&1 || true
 
 kill "$NVSMI_PID" 2>/dev/null || true

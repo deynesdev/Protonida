@@ -27,7 +27,7 @@ The goal is Series S picture quality at a steady 30 FPS. **It is far from that t
 
 ## Current status
 
-Everything below was measured on one machine: Fedora 44 (Linux 7.2.15, `/dev/ntsync`), Ryzen 5 7535HS (6 cores), 30 GB RAM, **RTX 4050 Laptop 6 GB** (driver 580.196.07), Wine 11.21 Staging with a patched `wineserver`, `vkd3d-proton` master (`v3.1-97-g71cae09`), DXVK 3.1.1, Series S profile. Scene: the game's opening prologue (the prison cell), measured with scripted runs.
+Everything below was measured on one machine: Fedora 44 (Linux 7.2.15, `/dev/ntsync`), Ryzen 5 7535HS (6 cores), 30 GB RAM, **RTX 4050 Laptop 6 GB** (driver 580.196.07), Wine 11.21 Staging with a patched `wineserver` ([required](#required-the-patched-wineserver)), `vkd3d-proton` master (`v3.1-97-g71cae09`), DXVK 3.1.1, Series S profile. Scene: the game's opening prologue (the prison cell), measured with scripted runs.
 
 **What works (2026-11-28)**
 - The game boots, shows its menus and plays the opening prologue: cutscenes, then walking in the cell.
@@ -114,7 +114,29 @@ cargo build --release --target x86_64-pc-windows-gnullvm -p victory
 
 `error: linker 'x86_64-w64-mingw32-clang' not found` means that directory is not on `PATH`. Alternatively, point Cargo at the linker directly with `CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=/path/to/llvm-mingw/bin/x86_64-w64-mingw32-clang`.
 
-### 2. GUI Launcher (Recommended)
+### 2. Required: the patched wineserver
+
+Protonida needs a `wineserver` built with [`native/wineserver/index-views-by-address.patch`](native/wineserver/index-views-by-address.patch). The title maps its memory in 64 KiB physical pages, one Wine view each (~29,000 in game). Stock Wine's server scans every view of the process on each map and unmap, about 1 ms a call, and the game waits on it:
+
+| wineserver | CPU prep per frame | frame time | wineserver CPU |
+|---|---|---|---|
+| stock Wine 11.21 | ~950 ms | ~1500 ms | 0.85 core |
+| patched (views indexed by address) | 74 ms | 220 ms | 0.05 core |
+
+Build it from the same source as your installed Wine (Fedora's is built with wine-staging, which changes the server protocol; on Fedora the script fetches the installed Wine's source RPM):
+
+```bash
+scripts/build-wineserver.sh                          # Fedora
+WINE_SRC=/path/to/prepared/wine-src scripts/build-wineserver.sh   # elsewhere
+```
+
+It installs to `~/.local/share/xcl-linux/wineserver-runtime/server/wineserver`, where the launcher looks. **Wine ignores `WINESERVER=` when it starts a server itself**, so the server must already be running for the prefix when the game starts: the launcher stops a stock server of the prefix and starts this one (`wineserver -p`) before each launch. Scripts that launch the game without the launcher must do the same. Check while the game runs:
+
+```bash
+readlink /proc/$(pgrep -x wineserver)/exe   # must be the patched one, not /usr/bin/wineserver64
+```
+
+### 3. GUI Launcher (Recommended)
 Run the built-in GTK4 launcher (requires system Python 3 + PyGObject/GTK4, preinstalled on Fedora/GNOME):
 
 ```bash
@@ -131,7 +153,7 @@ Run it with the system Python (`/usr/bin/python3`), which has the GTK 4 bindings
 
 Provides main controls for **Resolution** (720p / 1080p / 1440p / 4K), **Console Profile** (Series S Lockhart vs Series X Anaconda), **Ray Tracing (RTX)** (auto-syncing `VICTORY_BVH_BUILDER` and `settings.xml`), **MangoHud**, a RAM-guarded **Prebake Shaders** button (`victory shaders` → `victory warm` with `VICTORY_PREBAKE_BIG_MAX=2` + `/proc/meminfo` watchdog), and a collapsible **Advanced** drawer for all `VICTORY_*`, Wine, VRAM, guard, experimental UFFD WP, and skip-pipeline settings (saved to `~/.config/protonida/launcher.json`).
 
-### 3. CLI Launch Profiles
+### 4. CLI Launch Profiles
 
 For measurements use `scripts/bench-phase.sh <profile> <seconds> [KEY=VAL ...]` (results in `/tmp/protonida-bench/<profile>/`). It takes the game from `GAME_EXE` (a Linux or Wine path) or from the launcher's saved choice, and the build from `BENCH_EXE` if set.
 
