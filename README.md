@@ -1,3 +1,7 @@
+> [!CAUTION]
+> ## ⚠️ DISCONTINUED. We are working on [Protonida-NEXT](https://github.com/deynesdev/Protonida-NEXT) now.
+> This repository is archived and no longer maintained. Development continues in **[deynesdev/Protonida-NEXT](https://github.com/deynesdev/Protonida-NEXT)**, which has a tested install guide, a Linux launcher, DLSS under Wine and the newer measurements. Please use that instead.
+
 <div align="center">
 
 # Protonida
